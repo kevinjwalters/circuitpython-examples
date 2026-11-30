@@ -1,4 +1,4 @@
-### multioutput-with-effects v1.4
+### multioutput-with-effects v1.5
 ### Pimoroni Keybow 2040 HID/MIDI/CCC keyboard with visual effects and PWM/I2S audio effects
 
 ### Tested on Keybow 2040 with 10.1.4
@@ -200,14 +200,23 @@ background_layers = get_background_layers(layer_fnames)
 
 ### Set up the keyboard for sending Keycode
 ### and layout for sending strings
-keyboard = Keyboard(usb_hid.devices)
-layout = KeyboardLayoutUS(keyboard)
-### Set up consumer control (used to send media key presses)
-consumer_control = ConsumerControl(usb_hid.devices)
+try:
+    ### timeout argument appears to be important for this to work without a keyboard
+    ### as seen in https://github.com/songxxzp/pyKeyboardOS/blob/main/docs/final_report.md
+    keyboard = Keyboard(usb_hid.devices, timeout=2)
+    keyboard_layout = KeyboardLayoutUS(keyboard)
+    ### Set up consumer control (used to send media key presses)
+    consumer_control = ConsumerControl(usb_hid.devices)
+except:
+    keyboard = None
+    keyboard_layout = None
+    consumer_control = None
 
-midi = adafruit_midi.MIDI(midi_out=usb_midi.ports[1],
-                          out_channel=config.MIDI_CHANNEL - 1)
-
+try:
+    midi = adafruit_midi.MIDI(midi_out=usb_midi.ports[1],
+                              out_channel=config.MIDI_CHANNEL - 1)
+except:
+    midi = None
 
 try:
     DEFAULT_VOLUME = config.DEFAULT_VOLUME
@@ -795,13 +804,17 @@ def add_key_handlers():
             data = keymap[K_TO_P_RF[k_idx]]
             if data is not None:
                 if isinstance(data, MIDI):
-                    midi.send(NoteOn(int(data), config.MIDI_VELOCITY))
+                    if midi:
+                        midi.send(NoteOn(int(data), config.MIDI_VELOCITY))
                 elif isinstance(data, str):
-                    layout.write(data)  ### TODO is this causing hard faults (on 10.1.4)?????
+                    if keyboard_layout:
+                        keyboard_layout.write(data)  ### TODO is this causing hard faults (on 10.1.4)?????
                 elif isinstance(data, CCC):
-                    consumer_control.send(int(data))
+                    if consumer_control:
+                        consumer_control.send(int(data))
                 else:
-                    keyboard.send(data)
+                    if keyboard:
+                        keyboard.send(data)
 
             ### Adulterate the key class with animation!
             kx, ky = K_TO_P2[k_idx]
@@ -822,7 +835,8 @@ def add_key_handlers():
             data = keymap[K_TO_P_RF[k_idx]]
             if data is not None:
                 if isinstance(data, MIDI):
-                    midi.send(NoteOff(int(data)))
+                    if midi:
+                        midi.send(NoteOff(int(data)))
 
             try:
                 key.anim.off()
