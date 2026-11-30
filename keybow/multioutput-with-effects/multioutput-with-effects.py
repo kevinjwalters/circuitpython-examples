@@ -1,4 +1,4 @@
-### multioutput-with-effects v1.3
+### multioutput-with-effects v1.4
 ### Pimoroni Keybow 2040 HID/MIDI/CCC keyboard with visual effects and PWM/I2S audio effects
 
 ### Tested on Keybow 2040 with 10.1.4
@@ -285,23 +285,21 @@ class SamplePlayer:
         """Plays a WaveFile and adjusts the mixer as required."""
 
         playback_volume = 1
+        stereo_pan = 0
         sample_rate_override = None
         if isinstance(sample, WaveFile):
             wavefile = sample
         else:
             try:
                 wavefile = sample[0]
-                playback_volume = sample[1]
+                if sample[1] is not None:
+                    playback_volume = sample[1]
                 sample_rate_override = sample[2]
+                stereo_pan = sample[3]
             except IndexError:
                 pass
         if wavefile is None:
             return   ### sample is probably missing from file system
-
-        if volume is not None:
-            self._mixer.voice[0].level = volume * playback_volume
-        else:
-            self._mixer.voice[0].level = playback_volume
 
         recorded_sample_rate = wavefile.sample_rate
         if sample_rate_override is not None:
@@ -315,6 +313,11 @@ class SamplePlayer:
                                bits_per_sample=wavefile.bits_per_sample,
                                channel_count=self._channel_count)
 
+        if volume is not None:
+            self._mixer.voice[0].level = volume * playback_volume
+        else:
+            self._mixer.voice[0].level = playback_volume
+        self._mixer.voice[0].panning = stereo_pan
         self._mixer.voice[0].play(wavefile, loop=loop)
         ### Not documented if changing this during an asynchronous play() is
         ### legal but...
