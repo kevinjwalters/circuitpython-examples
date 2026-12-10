@@ -11,8 +11,8 @@
 import array
 ##import time     ### for debugging TODO REMOVE
 
-import board
-import digitalio
+##import board
+##import digitalio
 import rp2pio
 
 from adafruit_pioasm import Program
@@ -92,7 +92,7 @@ class TouchPad:
     """
 
     FIFO_LEN = 4 * 2  # RX FIFO is joined with TX FIFO to enlarge it
-    NOISE_MULTIPLIER = 4
+    NOISE_MULTIPLIER = 5
     CAP_LOOP_MANTISSA = 19
     CAP_LOOP_EXPONENT = 15
 
@@ -134,6 +134,7 @@ class TouchPad:
         else:
             self.level_lo, self.level_hi = levels
 
+        self.warmup_values = [0] * self.warmup
         self.warmup_level_lo = _U32MAX
         self.warmup_level_hi = 0
 
@@ -159,7 +160,6 @@ class TouchPad:
                                                  pull_in_pin_up=0b1,
                                                  in_shift_right=False,
                                                  **self._program.pio_kwargs)
-
         if calibrate_now:
             while self.warmup > 0:
                 ##t1 = time.monotonic_ns()
@@ -208,9 +208,13 @@ class TouchPad:
         press_range = self.press_range
         if self.warmup > 0:
             self.warmup -= 1
-            self.warmup_level_lo = min(new_raw_value, self.warmup_level_lo)
-            self.warmup_level_hi = max(new_raw_value, self.warmup_level_hi)
+            self.warmup_values[self.warmup] = new_raw_value
+            ##self.warmup_level_lo = min(new_raw_value, self.warmup_level_lo)
+            ##self.warmup_level_hi = max(new_raw_value, self.warmup_level_hi)
             if self.warmup == 0:
+                self.warmup_values.sort()
+                self.warmup_level_lo = self.warmup_values[len(self.warmup_values) // 10]
+                self.warmup_level_hi = self.warmup_values[-1 - len(self.warmup_values) // 10]
                 self.noise_threshold = max(self.noise_threshold,
                                            self.NOISE_MULTIPLIER * (self.warmup_level_hi - self.warmup_level_lo))
                 self.level_hi = self.warmup_level_hi
