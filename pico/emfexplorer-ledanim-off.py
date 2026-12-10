@@ -1,4 +1,4 @@
-### emfexplorer-ledanim-off v1.0
+### emfexplorer-ledanim-off v1.4
 ### Partner program for emfexplorer-ledanim which executes to quiesce Pi Pico / Waveshare RP2350-LCD-0.96
 
 ### Tested on Pi Pico running CircuitPython 10.3.1
@@ -45,6 +45,11 @@ import supervisor
 
 from captouch_rp2_cp import TouchPad   ### requires adafruit_pioasm
 
+
+### TouchPad threshold - default is about 780 which is too sensitive
+TP_VALUE = 3000
+
+
 machine = os.uname().machine
 if (machine.find("Raspberry Pi Pico") >= 0
     or machine.find("Waveshare RP2350-LCD-0.96") >=0
@@ -66,8 +71,10 @@ if os.uname().sysname.upper() == "RP2040":
 ps_pwm_enable = digitalio.DigitalInOut(PS_PIN)
 ps_pwm_enable.switch_to_output(True)
 
-left_touch = TouchPad(LEFT_TOUCH_PIN)
-right_touch = TouchPad(RIGHT_TOUCH_PIN)
+left_touch = TouchPad(LEFT_TOUCH_PIN,
+                      press_threshold=TP_VALUE)
+right_touch = TouchPad(RIGHT_TOUCH_PIN,
+                       press_threshold=TP_VALUE)
 
 
 ### Turn off the console (REPL output to display)

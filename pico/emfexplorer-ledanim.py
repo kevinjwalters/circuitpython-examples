@@ -1,4 +1,4 @@
-### emfexplorer-ledanim v1.3
+### emfexplorer-ledanim v1.4
 ### Animated LEDs on Pi Pico based on signals from an EMF Explorer Badge
 ### Spectrum display and animated LEDs on Waveshare RP2350-LCD-0.96
 
@@ -76,6 +76,9 @@ PWM_FREQ = 25_000
 
 CONTINUOUS_ADC=True
 
+### TouchPad threshold - default is about 780 which is too sensitive
+TP_VALUE = 3000
+
 INSTRUCTION_BMP = "screen-instructions-mc.bmp"
 
 debug = 0
@@ -102,8 +105,10 @@ if os.uname().sysname.upper() == "RP2040":
 ps_pwm_enable = digitalio.DigitalInOut(PS_PIN)
 ps_pwm_enable.switch_to_output(True)
 
-left_touch = TouchPad(LEFT_TOUCH_PIN)
-right_touch = TouchPad(RIGHT_TOUCH_PIN)
+left_touch = TouchPad(LEFT_TOUCH_PIN,
+                      press_threshold=TP_VALUE)
+right_touch = TouchPad(RIGHT_TOUCH_PIN,
+                       press_threshold=TP_VALUE)
 
 
 ### Turn off the console (REPL output to display)
@@ -436,6 +441,7 @@ while True:
         update_plot(fftmag, None)
     del fftmag  ### Need the memory back from this large array
 
+    d_print(2, f"LV={left_touch.last_value}  HI={left_touch.level_hi}  PT={left_touch.press_threshold}  LO={left_touch.level_lo}")
     if left_touch.was_pressed():
         flash_leds()
         led_anim_idx = (led_anim_idx + 1) % len(LED_ANIMS)
