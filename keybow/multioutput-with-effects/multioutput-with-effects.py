@@ -1,7 +1,7 @@
-### multioutput-with-effects v1.5
+### multioutput-with-effects v1.6
 ### Pimoroni Keybow 2040 HID/MIDI/CCC keyboard with visual effects and PWM/I2S audio effects
 
-### Tested on Keybow 2040 with 10.1.4
+### Tested on Keybow 2040 with 10.1.4 and 10.3.2
 
 ### copy this file to Keybow 2040 as code.py
 
@@ -39,6 +39,8 @@
 
 import math
 import time
+import gc
+
 import ulab.numpy as np
 
 import board
@@ -50,6 +52,7 @@ from audiocore import WaveFile
 from audiomixer import Mixer
 from audiopwmio import PWMAudioOut
 from audiobusio import I2SOut
+from audiomp3 import MP3Decoder
 
 from adafruit_hid.keyboard import Keyboard
 from adafruit_hid.keyboard_layout_us import KeyboardLayoutUS
@@ -70,6 +73,7 @@ from config_types import CCC, MIDI
 import keybow_config as config
 from keybow_font import FONT
 
+
 try:
     AUDIO_OUTPUT = config.AUDIO_OUTPUT.upper()
 except AttributeError:
@@ -85,71 +89,66 @@ elif AUDIO_OUTPUT == "I2S":
     AUDIO_PIN_NAMES = ("TX", "RX", "INT")
 AUDIO_CHANNEL_COUNT = 2 if AUDIO_OUTPUT == "I2S" else len(AUDIO_PIN_NAMES)
 
-### Going from 125MHz to 200MHz
-microcontroller.cpu.frequency = 200_000_000
+### Going from 125MHz to 180MHz
+microcontroller.cpu.frequency = 180_000_000
 
-### Set up Keybow 2040
-hardware = Hardware()
-keybow = PMK(hardware)
-
-### Temporary i2c speed hack
-### The Lumissil IS31FL3731 is good for 400k
-### TODO - ticket a change to board.I2C() OR the pmk library - latter may make more sense as
-### adding external 100k i2c would require a drop
-I2C_ADDR = 0x74
-hardware._i2c.deinit()
-hardware._i2c = busio.I2C(scl=board.SCL, sda=board.SDA, frequency=400_000)
-hardware._display._pixels.i2c_device = I2CDevice(hardware._i2c, I2C_ADDR)
-### 16 led set
-### 400k: 70.0, 71.1, 79.0
-### 100k: 92.3, 93.9, 101.0
-
-keys = keybow.keys
 K_WIDTH = 4
 K_HEIGHT = 4
 K_COUNT = K_WIDTH * K_HEIGHT
-
 BLACK = (0, 0, 0)  ### RGB LEDs off
 
-keybow_button_r_din = digitalio.DigitalInOut(board.USER_SW)
-keybow_button_r = lambda: not keybow_button_r_din.value
+I2C_ADDR = 0x74
 
 try:
     SHORT_PRESS_NS = round(config.SHORT_PRESS * 1e9)
 except AttributeError:
     SHORT_PRESS_NS = 800_000_000
-
-
 try:
     STARTUP_MESSAGE = config.STARTUP_MESSAGE
 except AttributeError:
     STARTUP_MESSAGE = None
 
-### Keybow 2040 layout
-###
-###  3  7 10  15
-###  2  6 10  14
-###  1  5  9  13
-###  0  4  8  12
 
-### pylint: disable=consider-using-generator
-K_TO_P2 = tuple([(k // K_WIDTH, K_HEIGHT - k % K_WIDTH - 1) for k in range(K_COUNT)])
-K_TO_P_RF = tuple([(k // K_WIDTH + (K_HEIGHT - k % K_WIDTH - 1) * K_WIDTH) for k in range(K_COUNT)])
-P2_TO_K = tuple([tuple([x + y * K_WIDTH for x in range(K_WIDTH - 1, 0 - 1, -1)]) for y in range(K_HEIGHT)])
-### map from flattened ulab arrays to keybow key indices
-P_TO_K_CF = tuple([x + y * K_WIDTH for y in range(K_HEIGHT) for x in range(K_WIDTH - 1, 0 - 1, -1)])
-P_TO_K_RF = tuple([x + y * K_WIDTH for x in range(K_WIDTH - 1, 0 - 1, -1) for y in range(K_HEIGHT)])
+class MP3file:
+    """A class for efficiently using MP3Decoder.
 
-wav_cache = {}
-def wav_it(fname):
-    wav_obj = wav_cache.get(fname)
-    if wav_obj is None:
-        try:
-            wav_obj = WaveFile(open(fname, "rb"))
-        except OSError:
-            pass   ### probably file not found
-        wav_cache[fname] = wav_obj
-    return wav_obj
+       MP3Decoders needs a lot of continguous memory, better to make one and
+       re-use it."""
+    _decoder = None
+    _decode_filename = None
+
+    def __init__(self, filename):
+        self._filename = filename
+
+        ### For the first file setup a single decoder
+        if self._decoder is None:
+            MP3file._decoder = MP3Decoder(filename)
+            MP3file._decode_filename = filename
+
+    def get_decoder(self):
+        if self._filename != MP3file._decode_filename:
+            MP3file._decoder.open(self._filename)
+
+        return MP3file._decoder
+
+
+aud_cache = {}
+def wavormp3_it(fname):
+    dec_obj = aud_cache.get(fname)
+    if dec_obj is None:
+        if fname.endswith(".mp3") or fname.endswith(".MP3"):
+            try:
+                dec_obj = MP3file(fname)
+            except (OSError, RuntimeError):
+                pass   ### probably file not found
+        else:
+            try:
+                dec_obj = WaveFile(open(fname, "rb"))
+            except OSError:
+                pass   ### probably file not found
+
+        aud_cache[fname] = dec_obj
+    return dec_obj
 
 
 def get_audio_layers(l_filenames):
@@ -159,13 +158,15 @@ def get_audio_layers(l_filenames):
         try:
             a_var = getattr(config, a_varname)
             for idx, item in enumerate(a_var):
-                if isinstance(item, str):
-                    a_layer[idx] = wav_it(item)
+                if item is None:
+                    pass
+                elif isinstance(item, str):
+                    a_layer[idx] = wavormp3_it(item)
                 else:
                     ### tuple is (filename, volume, sample_rate)
                     ### where everything after filename is optional
                     try:
-                        wave_file = wav_it(item[0])
+                        wave_file = wavormp3_it(item[0])
                         a_layer[idx] = tuple([wave_file] + list(item[1:]))
                     except IndexError:
                         pass
@@ -190,12 +191,54 @@ def get_background_layers(l_filenames):
         b_layers.append(b_layer)
     return b_layers
 
+### TODO - look at doing this as early as possible in the code on with a gc before it and a single MP3Decoder
+### which then uses .open to open subsequent mp3 files
+### https://learn.adafruit.com/memory-saving-tips-for-circuitpython/reducing-memory-fragmentation
 
 ### Extract the layers from configuration
 layer_fnames = sorted([x for x in dir(config) if x.startswith("layer")])
-layers = tuple([getattr(config, var) for var in layer_fnames])
+layers = tuple(getattr(config, var) for var in layer_fnames)
+gc.collect()
 audio_layers = get_audio_layers(layer_fnames)
 background_layers = get_background_layers(layer_fnames)
+
+
+### Keybow 2040 layout
+###
+###  3  7 10  15
+###  2  6 10  14
+###  1  5  9  13
+###  0  4  8  12
+
+### pylint: disable=consider-using-generator
+K_TO_P2 = tuple([(k // K_WIDTH, K_HEIGHT - k % K_WIDTH - 1) for k in range(K_COUNT)])
+K_TO_P_RF = tuple([(k // K_WIDTH + (K_HEIGHT - k % K_WIDTH - 1) * K_WIDTH) for k in range(K_COUNT)])
+P2_TO_K = tuple([tuple([x + y * K_WIDTH for x in range(K_WIDTH - 1, 0 - 1, -1)]) for y in range(K_HEIGHT)])
+### map from flattened ulab arrays to keybow key indices
+P_TO_K_CF = tuple([x + y * K_WIDTH for y in range(K_HEIGHT) for x in range(K_WIDTH - 1, 0 - 1, -1)])
+P_TO_K_RF = tuple([x + y * K_WIDTH for x in range(K_WIDTH - 1, 0 - 1, -1) for y in range(K_HEIGHT)])
+
+### Set up Keybow 2040
+hardware = Hardware()
+keybow = PMK(hardware)
+
+### Temporary i2c speed hack
+### The Lumissil IS31FL3731 is good for 400k
+### TODO - ticket a change to board.I2C() OR the pmk library - latter may make more sense as
+### adding external 100k i2c would require a drop
+hardware._i2c.deinit()
+hardware._i2c = busio.I2C(scl=board.SCL, sda=board.SDA, frequency=400_000)
+hardware._display._pixels.i2c_device = I2CDevice(hardware._i2c, I2C_ADDR)
+### 16 led set
+### 400k: 70.0, 71.1, 79.0
+### 100k: 92.3, 93.9, 101.0
+
+keys = keybow.keys
+
+keybow_button_r_din = digitalio.DigitalInOut(board.USER_SW)
+keybow_button_r = lambda: not keybow_button_r_din.value
+
+
 
 
 ### Set up the keyboard for sending Keycode
@@ -292,48 +335,62 @@ class SamplePlayer:
 
     def play(self, sample, volume=None, *, block=False, loop=False):
         """Plays a WaveFile and adjusts the mixer as required."""
+        ### pylint: disable=too-many-branches
+        if sample is None:
+            return
 
         playback_volume = 1
         stereo_pan = 0
         sample_rate_override = None
+        audio_object = None
         if isinstance(sample, WaveFile):
-            wavefile = sample
+            audio_object = sample
+        elif isinstance(sample, MP3file):
+            audio_object = sample.get_decoder()
         else:
             try:
-                wavefile = sample[0]
+                if isinstance(sample[0], WaveFile):
+                    audio_object = sample[0]
+                elif isinstance(sample[0], MP3file):
+                    audio_object = sample[0].get_decoder()
                 if sample[1] is not None:
                     playback_volume = sample[1]
                 sample_rate_override = sample[2]
                 stereo_pan = sample[3]
             except IndexError:
                 pass
-        if wavefile is None:
-            return   ### sample is probably missing from file system
+        if audio_object is None:
+            return   ### file is probably missing from file system
 
-        recorded_sample_rate = wavefile.sample_rate
-        if sample_rate_override is not None:
-            wavefile.sample_rate = sample_rate_override
+        if audio_object is not None:
+            recorded_sample_rate = audio_object.sample_rate
+            if sample_rate_override is not None:
+                audio_object.sample_rate = sample_rate_override
 
-        ### Match sample_rate with audio output if required
-        ### (the bits_per_sample cannot be checked)
-        if (wavefile.sample_rate  != self._sample_rate or
-            wavefile.bits_per_sample != self._bits_per_sample):
-            self._init_AOutMix(sample_rate=wavefile.sample_rate ,
-                               bits_per_sample=wavefile.bits_per_sample,
-                               channel_count=self._channel_count)
+            ### Match sample_rate with audio output if required
+            ### (the bits_per_sample cannot be checked)
+            if (audio_object.sample_rate != self._sample_rate or
+                audio_object.bits_per_sample != self._bits_per_sample):
+                self._init_AOutMix(sample_rate=audio_object.sample_rate ,
+                                   bits_per_sample=audio_object.bits_per_sample,
+                                   channel_count=self._channel_count)
 
+        voice = self._mixer.voice[0]
         if volume is not None:
-            self._mixer.voice[0].level = volume * playback_volume
+            voice.level = volume * playback_volume
         else:
-            self._mixer.voice[0].level = playback_volume
-        self._mixer.voice[0].panning = stereo_pan
-        self._mixer.voice[0].play(wavefile, loop=loop)
+            voice.level = playback_volume
+
+        voice.panning = stereo_pan
+        voice.play(audio_object, loop=loop)
+
         ### Not documented if changing this during an asynchronous play() is
-        ### legal but...
-        if wavefile.sample_rate != recorded_sample_rate:
-            wavefile.sample_rate = recorded_sample_rate
+        ### legal but this seems okay so far for WaveFile() ...
+        if audio_object.sample_rate != recorded_sample_rate:
+            audio_object.sample_rate = recorded_sample_rate
+
         if block:
-            while self._mixer.voice[0].playing:
+            while voice.playing:
                 pass
 
 
